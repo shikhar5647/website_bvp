@@ -269,10 +269,45 @@ function Sheet({ title, subtitle, columns, rows, className }) {
 
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
-function getPrevMonthYear(month, year) {
-  const idx = MONTHS.indexOf(month);
-  if (idx <= 0) return { month: 'March', year: year - 1 };
-  return { month: MONTHS[idx - 1], year };
+// Report year is the calendar year of the report month (e.g. "January 2027"),
+// so order reports by calendar month, not by the April-first list in MONTHS.
+const CALENDAR_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function monthOrdinal(month, year) {
+  const idx = CALENDAR_MONTHS.indexOf(month);
+  if (idx < 0 || !year) return -1;
+  return Number(year) * 12 + idx;
+}
+
+// The most recent report of this branch from before the selected month. Not
+// only the month right before it: if a month was skipped (e.g. no October
+// report), the form still carries forward the latest data there is.
+function findLatestEarlierReport(reports, branchName, month, year) {
+  const target = monthOrdinal(month, year);
+  let best = null;
+  let bestOrd = -1;
+  for (const r of reports) {
+    if (r.branchName !== branchName) continue;
+    const ord = monthOrdinal(r.reportMonth, r.reportYear);
+    if (ord < 0 || ord >= target) continue;
+    if (ord > bestOrd) { best = r; bestOrd = ord; }
+  }
+  return best;
+}
+
+// Default the form to last month: reports are filed after the month ends.
+function defaultReportPeriod() {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  return { month: CALENDAR_MONTHS[d.getMonth()], year: d.getFullYear() };
+}
+
+function freshForm() {
+  const { month, year } = defaultReportPeriod();
+  const form = JSON.parse(JSON.stringify(initialForm));
+  form.reportMonth = month;
+  if (YEARS.includes(year)) form.reportYear = year;
+  return form;
 }
 
 function populatePrevFromReport(report) {
@@ -371,7 +406,7 @@ export default function DataEntryPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const editId = searchParams.get('edit');
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState(freshForm);
   const [activeTab, setActiveTab] = useState('branch');
   const [submitting, setSubmitting] = useState(false);
   const [showPrint, setShowPrint] = useState(false);
@@ -442,15 +477,15 @@ export default function DataEntryPage() {
   useEffect(() => {
     if (editMode) return;
     if (!form.branchName || !form.reportMonth || !form.reportYear) return;
-    const { month: prevMonth, year: prevYear } = getPrevMonthYear(form.reportMonth, form.reportYear);
     let cancelled = false;
     setLoadingPrev(true);
-    reportAPI.getAll({ branch: form.branchName, month: prevMonth, year: prevYear })
+    reportAPI.getAll({ branch: form.branchName })
       .then(res => {
         if (cancelled) return;
         const reports = res.data.data || [];
-        const prev = reports.find(r => r.branchName === form.branchName);
+        const prev = findLatestEarlierReport(reports, form.branchName, form.reportMonth, form.reportYear);
         if (!prev) { setLoadingPrev(false); return; }
+        const prevMonth = `${prev.reportMonth} ${prev.reportYear}`;
         const prevData = populatePrevFromReport(prev);
         setForm(f => {
           const copy = JSON.parse(JSON.stringify(f));
@@ -479,7 +514,7 @@ export default function DataEntryPage() {
           return copy;
         });
         setLoadingPrev(false);
-        toast.success(`Loaded previous month (${prevMonth}) data`);
+        toast.success(`Loaded data up to ${prevMonth}`);
       })
       .catch(err => { if (!cancelled) { setLoadingPrev(false); console.warn('Failed to load prev month:', err.message); } });
     return () => { cancelled = true; };
@@ -535,7 +570,7 @@ export default function DataEntryPage() {
       } else {
         await reportAPI.create(payload);
         toast.success('Report submitted successfully!');
-        setForm(initialForm);
+        setForm(freshForm());
         setActiveTab('branch');
       }
     } catch (err) {
